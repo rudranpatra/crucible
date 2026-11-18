@@ -99,3 +99,66 @@ jobs:
         # entrypoint instead of hand-rolling a call that doesn't match the
         # runner's actual signature.
         run: crucible attack --demo --github-comment
+
+  qra-replay:
+    name: QRA replay against the real verifier
+    # Skipped for fork PRs, which have no access to secrets. Everywhere else a
+    # missing variable or token FAILS the job: a skipped test is not a pass.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      QRA_ASSURANCE_COMPILER_DIR: ${{ github.workspace }}/enterprise/assurance-compiler
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require the enterprise repo settings
+        env:
+          QRA_REPO: ${{ vars.QRA_ENTERPRISE_REPO }}
+          QRA_REF: ${{ vars.QRA_ENTERPRISE_REF }}
+          QRA_TOKEN: ${{ secrets.QRA_ENTERPRISE_READ_TOKEN }}
+        run: |
+          # QRA_ENTERPRISE_REF must be a full commit SHA so the verifier under test is pinned.
+          test -n "$QRA_REPO" || { echo "vars.QRA_ENTERPRISE_REPO is not set" >&2; exit 1; }
+          test -n "$QRA_TOKEN" || { echo "secrets.QRA_ENTERPRISE_READ_TOKEN is not set" >&2; exit 1; }
+          echo "$QRA_REF" | grep -Eq '^[0-9a-f]{40}$' || { echo "vars.QRA_ENTERPRISE_REF must be a 40-character commit SHA" >&2; exit 1; }
+
+      - name: Check out vetokernel-enterprise (read-only, pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.QRA_ENTERPRISE_REPO }}
+          ref: ${{ vars.QRA_ENTERPRISE_REF }}
+          token: ${{ secrets.QRA_ENTERPRISE_READ_TOKEN }}
+          path: enterprise
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install -e ".[dev,web]"
+          pip install "cryptography==50.0.2" "pytest>=7.0.0" "pytest-asyncio>=0.21.0"
+
+      - name: Replay every scenario against the real verifier
+        working-directory: crucible
+        run: |
+          pytest tests/test_qra_replay_agent.py -k real_verifier -rs -v --junitxml=qra-replay.xml -p no:cacheprovider
+
+      - name: Fail if the real-verifier test was skipped
+        working-directory: crucible
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("qra-replay.xml").getroot()
+          suite = root if root.tag == "testsuite" else root.find("testsuite")
+          tests, skipped = int(suite.get("tests")), int(suite.get("skipped"))
+          assert tests >= 1, "no real-verifier test was collected"
+          assert skipped == 0, f"{skipped} of {tests} real-verifier tests were skipped: that is not a pass"
+          print(f"real-verifier tests run: {tests}, skipped: {skipped}")
+          PY

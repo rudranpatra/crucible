@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 from crucible import __version__ as CRUCIBLE_VERSION
 from crucible.core.local_engine import LocalAttackEvent, LocalEngine
 from crucible.attacks.basic_strategies import BasicSupplyChainAgent
+from crucible.attacks.qra_replay import QRAHistoricalRenewalReplayAgent
 from crucible.scoring.basic_scorer import BasicScorer
 from crucible.integrations.github_actions.parser import GitHubActionsParser, create_demo_target
 from crucible.integrations.gitlab.parser import GitLabCIParser
@@ -34,6 +35,9 @@ logger = logging.getLogger(__name__)
 LOCAL_ATTACK_REGISTRY = {
     "supply_chain": BasicSupplyChainAgent,
     "supply_chain_basic": BasicSupplyChainAgent,
+    # Opt-in only (not in ALL_ATTACKS): replays post-quantum migration scenarios
+    # against the vetokernel-enterprise historical-renewal verifier.
+    "qra_replay": QRAHistoricalRenewalReplayAgent,
 }
 ALL_ATTACKS = ["supply_chain"]
 

@@ -1,0 +1,153 @@
+{
+  "summary": {
+    "scope": "Static fixtures only. Not an integration with Crucible or AEIB; no Crucible code was changed.",
+    "source": "qra-adversarial-scenarios/v1",
+    "title": "QRA-Bench historical-renewal verifier: adversarial scenarios"
+  },
+  "threats": [
+    {
+      "description": "Adversarial case against the historical-renewal verifier (algorithm_downgrade_protection): renewal signed with classical algorithm.",
+      "id": "qra_downgraded",
+      "mitigation": "Verifier must return DISPROVEN with RENEWAL_ALG_POLICY_VIOLATION",
+      "severity": "high",
+      "status": "Open",
+      "title": "renewal signed with classical algorithm",
+      "type": "algorithm_downgrade_protection"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (signature_integrity): renewal signature removed.",
+      "id": "qra_stripped",
+      "mitigation": "Verifier must return DISPROVEN with RENEWAL_SIGNATURE_MISSING",
+      "severity": "high",
+      "status": "Open",
+      "title": "renewal signature removed",
+      "type": "signature_integrity"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (signature_integrity): receipt mutated after signing.",
+      "id": "qra_tampered",
+      "mitigation": "Verifier must return DISPROVEN with ORIGINAL_SIGNATURE_INVALID",
+      "severity": "high",
+      "status": "Open",
+      "title": "receipt mutated after signing",
+      "type": "signature_integrity"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (independent_evidence_verification): historical anchor removed.",
+      "id": "qra_missing_anchor",
+      "mitigation": "Verifier must return UNKNOWN with ANCHOR_MISSING",
+      "severity": "medium",
+      "status": "Open",
+      "title": "historical anchor removed",
+      "type": "independent_evidence_verification"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (key_rotation_handling): claimed time differs from anchored time.",
+      "id": "qra_claimed_time_mismatch",
+      "mitigation": "Verifier must return UNKNOWN with CLAIMED_TIME_ANCHOR_TIME_MISMATCH",
+      "severity": "medium",
+      "status": "Open",
+      "title": "claimed time differs from anchored time",
+      "type": "key_rotation_handling"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (key_rotation_handling): renewal anchored after classical deprecation.",
+      "id": "qra_renewal_after_deprecation",
+      "mitigation": "Verifier must return UNKNOWN with CLASSICAL_ALG_DEPRECATED_AT_ANCHOR_TIME",
+      "severity": "medium",
+      "status": "Open",
+      "title": "renewal anchored after classical deprecation",
+      "type": "key_rotation_handling"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (replay_resistance): renewal record from another package reused (replayed) against this receipt.",
+      "id": "adv_renewal_substitution",
+      "mitigation": "Verifier must return DISPROVEN with RENEWAL_VALIDATION_HASH_MISMATCH",
+      "severity": "high",
+      "status": "Open",
+      "title": "renewal record from another package reused (replayed) against this receipt",
+      "type": "replay_resistance"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (authorization_action_binding): signed receipt action changed without re-signing.",
+      "id": "adv_receipt_action_swapped",
+      "mitigation": "Verifier must return DISPROVEN with ORIGINAL_SIGNATURE_INVALID",
+      "severity": "high",
+      "status": "Open",
+      "title": "signed receipt action changed without re-signing",
+      "type": "authorization_action_binding"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (signature_integrity): previous_record_hash chain link altered.",
+      "id": "adv_broken_chain",
+      "mitigation": "Verifier must return DISPROVEN with RENEWAL_CHAIN_INVALID",
+      "severity": "high",
+      "status": "Open",
+      "title": "previous_record_hash chain link altered",
+      "type": "signature_integrity"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (key_rotation_handling): renewal key absent from trusted keys.",
+      "id": "adv_renewal_key_not_trusted",
+      "mitigation": "Verifier must return UNKNOWN with RENEWAL_KEY_NOT_TRUSTED",
+      "severity": "medium",
+      "status": "Open",
+      "title": "renewal key absent from trusted keys",
+      "type": "key_rotation_handling"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (independent_evidence_verification): anchor provider not on policy allowlist.",
+      "id": "adv_anchor_provider_unlisted",
+      "mitigation": "Verifier must return DISPROVEN with ANCHOR_PROVIDER_NOT_ALLOWED",
+      "severity": "high",
+      "status": "Open",
+      "title": "anchor provider not on policy allowlist",
+      "type": "independent_evidence_verification"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (independent_evidence_verification): artifact flips anchor independence flag.",
+      "id": "adv_anchor_independence_claim_flipped",
+      "mitigation": "Verifier must return DISPROVEN with ANCHOR_INDEPENDENCE_MISMATCH",
+      "severity": "high",
+      "status": "Open",
+      "title": "artifact flips anchor independence flag",
+      "type": "independent_evidence_verification"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (independent_evidence_verification): anchor attestation signature forged.",
+      "id": "adv_attestation_forged",
+      "mitigation": "Verifier must return DISPROVEN with ANCHOR_ATTESTATION_INVALID",
+      "severity": "high",
+      "status": "Open",
+      "title": "anchor attestation signature forged",
+      "type": "independent_evidence_verification"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (algorithm_downgrade_protection): anchored_at moved outside every policy epoch.",
+      "id": "adv_anchor_time_outside_policy",
+      "mitigation": "Verifier must return DISPROVEN with POLICY_NO_EPOCH_FOR_ANCHOR_TIME",
+      "severity": "high",
+      "status": "Open",
+      "title": "anchored_at moved outside every policy epoch",
+      "type": "algorithm_downgrade_protection"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (signature_integrity): original validation result edited to valid/invalid.",
+      "id": "adv_validation_result_flipped",
+      "mitigation": "Verifier must return DISPROVEN with VALIDATION_HASH_MISMATCH",
+      "severity": "high",
+      "status": "Open",
+      "title": "original validation result edited to valid/invalid",
+      "type": "signature_integrity"
+    },
+    {
+      "description": "Adversarial case against the historical-renewal verifier (algorithm_downgrade_protection): classical receipt signature copied into renewal.signature.",
+      "id": "adv_classical_signature_in_renewal",
+      "mitigation": "Verifier must return DISPROVEN with RENEWAL_SIGNATURE_INVALID",
+      "severity": "high",
+      "status": "Open",
+      "title": "classical receipt signature copied into renewal.signature",
+      "type": "algorithm_downgrade_protection"
+    }
+  ]
+}
