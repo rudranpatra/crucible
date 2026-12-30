@@ -165,7 +165,11 @@ def test_manifest_cannot_read_outside_the_fixtures_root(root, monkeypatch):
     {"op": "exec", "path": "a"},
     {"op": "set", "path": "a.__class__", "value": 1},
     {"op": "set", "path": "../x", "value": 1},
+    {"op": "set", "path": None, "value": 1},
+    {"op": "set", "path": "renewal", "value_from": None},
     {"op": "copy", "path": "renewal", "from_fixture": "../keys", "from_path": "x"},
+    {"op": "copy", "path": "renewal", "from_fixture": "test_only", "from_path": None},
+    {"op": "copy", "path": None, "from_fixture": "test_only", "from_path": "receipt.action"},
     {"op": "drop_trusted_key", "key_id": {"not": "a string"}},
 ])
 def test_unsafe_mutations_are_rejected_not_executed(root, monkeypatch, mutation):

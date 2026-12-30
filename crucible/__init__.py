@@ -1,2 +1,3 @@
-"""Crucible — Adversarial Intelligence Engine for CI/CD Pipelines"""
-__version__ = "0.5.4"
+"""Crucible local static GitHub Actions reference scanner."""
+
+__version__ = "0.5.5"

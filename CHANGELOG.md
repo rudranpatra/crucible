@@ -7,6 +7,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-30
+
 ### Fixed
 - `--publish-cloud` was dead on arrival: `CrucibleCloudSink.publish` read
   `result.recovery_time_ms`, a field `AttackResult` never had, so every
@@ -27,9 +29,28 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Added
 - **`crucible validate` is back** — `/v1/validate` now exists on Crucible
   Cloud, so `crucible validate threatmodel.json --engine cloud` runs the
-  real `ThreatPlanner`/`ThreatValidator` engine again (Cloud-only, same
+  real `ThreatPlanner`/`ThreatValidator` engine when its operator enables it
+  (Cloud-only, same
   explicit `--engine cloud` requirement as `attack`/`audit`/`compare`).
-  `--demo`, `--target`, `--seed`, `--json`, `--include-mitigated` all work.
+  The endpoint is disabled by default and is not a hosted public capability.
+
+### Added
+- Recursively inspect repository-local composite actions and reusable
+  workflows for mutable third-party Action references.
+- Bound workflow and nested-manifest size, nesting depth, file count, job
+  count, and step count. Inspection errors and unsupported structures produce
+  `UNSUPPORTED`, not a clean score.
+
+### Fixed
+- Treat malformed root workflow structures as unsupported instead of
+  raising during local analysis.
+- Validate QRA mutation paths before applying mutations.
+- Make `crucible --version` report the installed package version.
+
+### Scope
+- This release is the local static reference-pin scanner only. It does not
+  execute workflows, inspect remote Action implementations, provide runtime
+  enforcement, or verify downstream release outcomes.
 
 ## [0.5.4] - 2026-09-23
 

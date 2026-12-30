@@ -13,8 +13,9 @@ Usage (local mode — basic supply-chain check only, no signup required):
 Usage (--engine cloud — full 6-agent engine, requires CRUCIBLE_CLOUD_URL +
 CRUCIBLE_API_KEY):
   crucible attack --demo --engine cloud
-  crucible attack --target workflow.yml --attacks timing,env,network --engine cloud --github-comment
-  crucible validate threatmodel.json --engine cloud --demo
+
+The current Cloud run endpoint accepts only the built-in demo. Cloud validation
+is operator-disabled by default and is not part of the local scanner release.
 
 Not available in this release (moved to Cloud, no local or CLI-callable
 Cloud equivalent yet — see CHANGELOG.md): trend, replay, patterns,
@@ -34,10 +35,14 @@ from typing import cast
 from crucible.runner import CrucibleRunner, ALL_ATTACKS, CloudExecutionError
 from crucible.integrations.github.commenter import generate_svg_badge
 from crucible.scoring.basic_scorer import BasicScorer
+from crucible import __version__
 
 
 def _engine_mode(args) -> str:
-    return getattr(args, "engine", None) or os.environ.get("CRUCIBLE_ENGINE", "local")
+    mode = getattr(args, "engine", None)
+    if isinstance(mode, str) and mode:
+        return mode
+    return os.environ.get("CRUCIBLE_ENGINE", "local")
 
 
 def _cloud_only(feature: str):
@@ -103,7 +108,10 @@ def cmd_attack(args):
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    if getattr(args, 'github_comment', False):
+    unsupported = not result.get("format_supported", True)
+    if getattr(args, 'github_comment', False) and unsupported:
+        print("Error: unsupported target; no GitHub comment was posted.", file=sys.stderr)
+    elif getattr(args, 'github_comment', False):
         # Posted by the CLI, not the engine: GitHubCommenter reads
         # GITHUB_TOKEN/GITHUB_REPOSITORY/PR_NUMBER from this process's env,
         # which is correct whether the run executed locally or on Cloud —
@@ -116,7 +124,9 @@ def cmd_attack(args):
         else:
             print("GitHub commenter not configured (set GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER).")
 
-    if getattr(args, 'sarif', None):
+    if getattr(args, 'sarif', None) and unsupported:
+        print("Error: unsupported target; no SARIF file was written.", file=sys.stderr)
+    elif getattr(args, 'sarif', None):
         from crucible.integrations.github.sarif import write_sarif
         count = write_sarif(result.get('failure_points', []), args.sarif, target_path=args.target)
         print(f"SARIF: {count} finding(s) written to {args.sarif}")
@@ -130,6 +140,9 @@ def cmd_attack(args):
         else:
             reasons = "; ".join(result.get("unsupported_reasons", []))
             print(f"UNSUPPORTED ({result['grade']}) — {result['trace_id']} — {reasons}")
+    elif unsupported:
+        reasons = "; ".join(result.get("unsupported_reasons", []))
+        print(f"UNSUPPORTED ({result['grade']}) — {result['trace_id']} — {reasons}")
     else:
         print(f"Seed: {result['seed']}  (re-run: --seed {result['seed']})")
 
@@ -141,6 +154,8 @@ def cmd_attack(args):
             file=sys.stderr,
         )
         sys.exit(1)
+    if unsupported:
+        sys.exit(2)
 
 
 # replay / patterns / evolution — removed for 0.5.0. Their backing store
@@ -152,9 +167,7 @@ def cmd_attack(args):
 
 def cmd_audit(args):
     """
-    Focused supply-chain audit against a real workflow file (local mode).
-    With --engine cloud, also runs dependency + env checks. Designed to be
-    the first command a security engineer runs.
+    Run the local static GitHub Actions reference-pin check.
     """
     engine_mode = _engine_mode(args)
     audit_attacks = ['supply_chain', 'dependency', 'env'] if engine_mode == "cloud" else ['supply_chain']
@@ -175,11 +188,12 @@ def cmd_audit(args):
             files.extend(_glob.glob(p))
         if not files:
             print("No workflow files found. Pass a path: crucible audit .github/workflows/ci.yml")
-            return
+            sys.exit(2)
     else:
         files = [target]
 
     result = None
+    unsupported = False
     for wf_path in files:
         print(f"\nAuditing: {wf_path}")
         print("-" * 60)
@@ -190,6 +204,7 @@ def cmd_audit(args):
         ))
 
         if not result.get('format_supported', True):
+            unsupported = True
             reasons = "; ".join(result.get('unsupported_reasons', []))
             print(f"⚠  UNSUPPORTED target — not scored. ({reasons})")
             print(f"   Trace: {result['trace_id']}")
@@ -219,6 +234,8 @@ def cmd_audit(args):
 
     if args.json and result:
         print(json.dumps(result, indent=2))
+    if unsupported:
+        sys.exit(2)
 
 
 # ── badge ─────────────────────────────────────────────────────────────────────
@@ -412,38 +429,42 @@ def cmd_status(args):
 def main():
     parser = argparse.ArgumentParser(
         prog='crucible',
-        description='Crucible — Adversarial Intelligence Engine for CI/CD Pipelines',
+        description='Crucible OSS — local static GitHub Actions reference scanner',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-examples (local mode — basic supply-chain check, no signup):
-  crucible audit .                       # supply-chain audit (start here)
+examples (local mode — offline reference-pin scanner):
+  crucible audit .                       # scan repository workflows
   crucible audit .github/workflows/ci.yml
   crucible attack --target ci.yml
-  crucible compare HEAD~1 HEAD           # did this change make CI more or less resilient?
-  crucible badge --score 73 -o badge.svg # generate README badge
+  crucible compare HEAD~1 HEAD           # compare workflow references
+  crucible --version
 
-examples (--engine cloud — full 6-agent engine, requires
-CRUCIBLE_CLOUD_URL + CRUCIBLE_API_KEY):
+Cloud mode is separate and currently supports only the built-in demo:
   crucible attack --demo --engine cloud
-  crucible compare HEAD~1 HEAD --engine cloud
-  crucible validate threatmodel.json --engine cloud --demo
 
-Not in this release (see CHANGELOG.md): trend, replay, patterns,
-evolution, serve, --rich, --shadow.
+Unsupported input exits 2; operational errors exit 1.
         """,
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     subparsers = parser.add_subparsers(dest='command')
 
     # audit
-    aup = subparsers.add_parser('audit', help='Supply-chain audit (adds dependency + env with --engine cloud)')
-    aup.add_argument('target', nargs='?', default='.', help='Workflow file or repo root (default: .)')
+    aup = subparsers.add_parser('audit', help='Static GitHub Actions reference-pin audit')
+    aup.add_argument('target', nargs='?', default='.', help='GitHub Actions workflow or repository root')
     aup.add_argument('--sarif', metavar='FILE', help='Write findings as SARIF (for GitHub Security tab)')
     aup.add_argument('--json', '-j', action='store_true')
-    aup.add_argument('--engine', choices=['local', 'cloud'], help='Execution engine (default: local, or $CRUCIBLE_ENGINE)')
+    aup.add_argument('--engine', choices=['local', 'cloud'], help='Cloud supports built-in demo only')
 
     # attack
-    ap = subparsers.add_parser('attack', help='Run adversarial attacks against a pipeline')
-    ap.add_argument('--target', '-t', help='Path to workflow file (.yml, .gitlab-ci.yml, .spec.ts)')
+    ap = subparsers.add_parser(
+        'attack',
+        help='Run the local static reference check (Cloud mode is demo-only)',
+    )
+    ap.add_argument('--target', '-t', help='Path to a GitHub Actions workflow YAML file')
     ap.add_argument('--demo', action='store_true', help='Run with synthetic demo target')
     ap.add_argument('--attacks', '-a', help=f'Comma-separated: {",".join(ALL_ATTACKS)}')
     ap.add_argument('--tags', help='Comma-separated tags for this run')
@@ -457,7 +478,7 @@ evolution, serve, --rich, --shadow.
     ap.add_argument('--seed', type=int, help='Fixed random seed for deterministic replay')
     ap.add_argument('--quiet', '-q', action='store_true', help='Suppress output (just print score)')
     ap.add_argument('--json', '-j', action='store_true', help='Output full result as JSON')
-    ap.add_argument('--engine', choices=['local', 'cloud'], help='Execution engine (default: local, or $CRUCIBLE_ENGINE)')
+    ap.add_argument('--engine', choices=['local', 'cloud'], help='Cloud supports built-in demo only')
     ap.add_argument('--publish-cloud', '--cloud', action='store_true', dest='publish_cloud',
                     help='Stream each attack result to Crucible Cloud for historical tracking, '
                          'regardless of --engine (requires CRUCIBLE_CLOUD_URL and CRUCIBLE_API_KEY). '
@@ -474,7 +495,7 @@ evolution, serve, --rich, --shadow.
     cp.add_argument('--github-comment', action='store_true', dest='github_comment',
                      help='Post regression result as a PR comment (requires GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER)')
     cp.add_argument('--json', '-j', action='store_true')
-    cp.add_argument('--engine', choices=['local', 'cloud'], help='Execution engine (default: local, or $CRUCIBLE_ENGINE)')
+    cp.add_argument('--engine', choices=['local', 'cloud'], help='Cloud mode does not support target comparison')
 
     # trend / replay / patterns / evolution — removed for 0.5.0 (see CHANGELOG.md)
 
@@ -484,7 +505,7 @@ evolution, serve, --rich, --shadow.
     bp.add_argument('--demo', action='store_true', help='Use demo target')
     bp.add_argument('--score', type=float, help='Use a fixed score (skip running)')
     bp.add_argument('--output', '-o', help='Output file (default: stdout)')
-    bp.add_argument('--engine', choices=['local', 'cloud'], help='Execution engine (default: local, or $CRUCIBLE_ENGINE)')
+    bp.add_argument('--engine', choices=['local', 'cloud'], help='Cloud supports built-in demo only')
 
     # serve — removed for 0.5.0 (see CHANGELOG.md)
 
@@ -493,7 +514,10 @@ evolution, serve, --rich, --shadow.
 
     # validate — Cloud-only (requires --engine cloud); restored now that
     # /v1/validate exists (see CODEX_OSS_CLOUD_SPLIT.md open questions).
-    vp = subparsers.add_parser('validate', help='Validate a threat model against Cloud\'s real attack engine (requires --engine cloud)')
+    vp = subparsers.add_parser(
+        'validate',
+        help='Cloud-only; operator must enable the validation endpoint',
+    )
     vp.add_argument('threat_model', help='Path to a Threat Dragon JSON export')
     vp.add_argument('--include-mitigated', action='store_true', dest='include_mitigated',
                      help='Also validate threats marked Mitigated/NotApplicable (default: skip them)')

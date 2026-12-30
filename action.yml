@@ -51,9 +51,9 @@ runs:
       # version note in this repo's own CHANGELOG, not by default — a bare
       # `pip install crucible-gym` would silently change every consumer's
       # fail-below gate (and, historically, their scoring formula) the
-      # moment a new release published. Bumped 0.4.2 -> 0.5.4 (current
-      # stable per CHANGELOG.md/pyproject.toml) to stop running a known-stale,
-      # unsandboxed local engine in consumer CI. See CHANGELOG.md for what
+      # moment a new release published. This separately versioned Action is
+      # pinned to 0.5.4; the 0.5.5 package release does not update or release
+      # this Action. See CHANGELOG.md for what
       # changed along the way (0.5.0 split local mode down to a static
       # supply-chain check; no live subprocess attacks run locally any more).
       run: pip install crucible-gym==0.5.4 --quiet

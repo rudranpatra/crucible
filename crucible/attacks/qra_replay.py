@@ -160,16 +160,26 @@ class QRAHistoricalRenewalReplayAgent(BaseLocalAgent):
             op = m.get("op")
             if op == "set":
                 if "value_from" in m:
-                    value = copy.deepcopy(_dig(package, m["value_from"]))
+                    value_from = m["value_from"]
+                    if not isinstance(value_from, str):
+                        raise _Invalid("invalid value_from path")
+                    value = copy.deepcopy(_dig(package, value_from))
                 else:
                     value = copy.deepcopy(m.get("value"))
-                _set(package, m.get("path"), value)
+                path = m.get("path")
+                if not isinstance(path, str):
+                    raise _Invalid("invalid path")
+                _set(package, path, value)
             elif op == "copy":
                 src_name = m.get("from_fixture")
                 if not isinstance(src_name, str) or not _NAME_RE.match(src_name):
                     raise _Invalid("invalid from_fixture")
+                path = m.get("path")
+                from_path = m.get("from_path")
+                if not isinstance(path, str) or not isinstance(from_path, str):
+                    raise _Invalid("invalid copy path")
                 src = _load(root, "fixtures", src_name, "package.json")
-                _set(package, m.get("path"), copy.deepcopy(_dig(src, m.get("from_path"))))
+                _set(package, path, copy.deepcopy(_dig(src, from_path)))
             elif op == "drop_trusted_key":
                 key_id = m.get("key_id")
                 if not isinstance(key_id, str) or key_id not in keys:

@@ -1,0 +1,4 @@
+include LICENSE
+include crucible/README.md
+prune crucible/tests
+global-exclude *.py[cod]

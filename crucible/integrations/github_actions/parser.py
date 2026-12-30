@@ -8,6 +8,13 @@ import yaml
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
+MAX_LOCAL_FILE_BYTES = 1024 * 1024
+MAX_NESTED_FILES = 512
+MAX_NESTED_DEPTH = 20
+MAX_JOBS = 1000
+MAX_STEPS_PER_JOB = 5000
+
 
 class GitHubActionsParser:
     """
@@ -20,10 +27,24 @@ class GitHubActionsParser:
         if not path.exists():
             raise FileNotFoundError(f"Workflow file not found: {workflow_path}")
 
-        with open(path) as f:
-            raw = yaml.safe_load(f)
+        repo_root = self._repo_root(path)
+        try:
+            if path.stat().st_size > MAX_WORKFLOW_BYTES:
+                target = self.parse({}, source_file=str(path), repo_root=repo_root)
+                target["analysis_incomplete"].append(
+                    f"Workflow file exceeds {MAX_WORKFLOW_BYTES}-byte size limit"
+                )
+                return target
+            with path.open(encoding="utf-8") as source:
+                raw = yaml.safe_load(source)
+        except (OSError, RecursionError, UnicodeError, yaml.YAMLError) as exc:
+            target = self.parse({}, source_file=str(path), repo_root=repo_root)
+            target["analysis_incomplete"].append(
+                f"Cannot safely parse workflow file ({type(exc).__name__})"
+            )
+            return target
 
-        return self.parse(raw, source_file=str(path), repo_root=self._repo_root(path))
+        return self.parse(raw, source_file=str(path), repo_root=repo_root)
 
     @staticmethod
     def _repo_root(workflow_path: Path) -> Path:
@@ -38,6 +59,7 @@ class GitHubActionsParser:
     def parse(
         self, raw: Dict, source_file: str = "unknown", repo_root: Optional[Path] = None
     ) -> Dict:
+        invalid_root = not isinstance(raw, dict)
         if not isinstance(raw, dict):
             raw = {}
         target = {
@@ -57,10 +79,29 @@ class GitHubActionsParser:
             "nested_action_references": [],
             "analysis_incomplete": [],
         }
+        if invalid_root:
+            target["analysis_incomplete"].append("Workflow document is not a YAML object")
 
         jobs = raw.get('jobs', {})
+        if not isinstance(jobs, dict) or not jobs:
+            target["analysis_incomplete"].append(
+                "Workflow has no inspectable jobs mapping"
+            )
+            jobs = {}
+        if len(jobs) > MAX_JOBS:
+            target["analysis_incomplete"].append(
+                f"Workflow exceeds {MAX_JOBS}-job inspection limit"
+            )
+            jobs = dict(list(jobs.items())[:MAX_JOBS])
         for job_name, job_config in jobs.items():
-            job = self._parse_job(job_name, job_config)
+            if not isinstance(job_config, dict):
+                target["analysis_incomplete"].append(
+                    f"Workflow job {job_name!r} is not an object"
+                )
+                continue
+            job = self._parse_job(
+                job_name, job_config, target["analysis_incomplete"]
+            )
             target['jobs'].append(job)
             target['steps'].extend(job['steps'])
             target['env_vars'].extend(job['env_vars'])
@@ -74,7 +115,12 @@ class GitHubActionsParser:
 
             timeout = job_config.get('timeout-minutes')
             if timeout:
-                target['timeout_ms'] = min(target['timeout_ms'], timeout * 60000)
+                if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+                    target['timeout_ms'] = min(target['timeout_ms'], timeout * 60000)
+                else:
+                    target["analysis_incomplete"].append(
+                        f"Workflow job {job_name!r} has invalid timeout-minutes"
+                    )
 
         target['env_vars'] = list({v['name']: v for v in target['env_vars']}.values())
         target['network_calls'] = list(set(target['network_calls']))
@@ -121,14 +167,16 @@ class GitHubActionsParser:
         jobs = workflow.get("jobs", {})
         if not isinstance(jobs, dict):
             return
-        for job_name, job in jobs.items():
+        for job_name, job in list(jobs.items())[:MAX_JOBS]:
             if not isinstance(job, dict):
                 continue
             refs = [job.get("uses")]
             steps = job.get("steps", [])
             if isinstance(steps, list):
                 refs.extend(
-                    step.get("uses") for step in steps if isinstance(step, dict)
+                    step.get("uses")
+                    for step in steps[:MAX_STEPS_PER_JOB]
+                    if isinstance(step, dict)
                 )
             for ref in refs:
                 if self._is_local_reference(ref):
@@ -164,7 +212,11 @@ class GitHubActionsParser:
         if not isinstance(jobs, dict) or not jobs:
             incomplete.append(f"Workflow {source_path.name!r} has no inspectable jobs mapping")
             return
-        for job_name, job in jobs.items():
+        if len(jobs) > MAX_JOBS:
+            incomplete.append(
+                f"Workflow {source_path.name!r} exceeds {MAX_JOBS}-job inspection limit"
+            )
+        for job_name, job in list(jobs.items())[:MAX_JOBS]:
             if not isinstance(job, dict):
                 incomplete.append(f"Workflow job {job_name!r} is not an object")
                 continue
@@ -185,14 +237,23 @@ class GitHubActionsParser:
                             "source_file": str(source_path),
                             "step": f"{job_name} (reusable workflow)",
                         })
-            elif "uses" in job and job_uses is not None:
+                else:
+                    incomplete.append(
+                        f"Unsupported job-level uses reference in {job_name!r}: {job_uses!r}"
+                    )
+            elif "uses" in job:
                 incomplete.append(f"Workflow job {job_name!r} has an invalid uses reference")
             steps = job.get("steps", [])
             if not isinstance(steps, list):
                 incomplete.append(f"Workflow job {job_name!r} has invalid steps")
                 continue
+            if len(steps) > MAX_STEPS_PER_JOB:
+                incomplete.append(
+                    f"Workflow job {job_name!r} exceeds "
+                    f"{MAX_STEPS_PER_JOB}-step inspection limit"
+                )
             self._scan_steps(
-                steps, source_path, repo_root, references, incomplete,
+                steps[:MAX_STEPS_PER_JOB], source_path, repo_root, references, incomplete,
                 active, visited, depth, include_external,
             )
 
@@ -245,11 +306,17 @@ class GitHubActionsParser:
         visited: Set[Path],
         depth: int,
     ) -> None:
-        if depth > 20:
+        if depth > MAX_NESTED_DEPTH:
             incomplete.append(f"Nested reference depth limit exceeded at {uses!r}")
             return
         relative = uses.strip()[2:]
-        candidate = (repo_root / relative).resolve()
+        try:
+            candidate = (repo_root / relative).resolve()
+        except (OSError, RuntimeError) as exc:
+            incomplete.append(
+                f"Cannot resolve local reference {uses!r} ({type(exc).__name__})"
+            )
+            return
         if candidate != repo_root and repo_root not in candidate.parents:
             incomplete.append(f"Local reference escapes repository root: {uses!r}")
             return
@@ -269,20 +336,46 @@ class GitHubActionsParser:
         if not manifest.is_file() or manifest.suffix.lower() not in (".yml", ".yaml"):
             incomplete.append(f"Local {kind} reference is not an inspectable YAML file: {uses!r}")
             return
-        manifest = manifest.resolve()
+        try:
+            manifest = manifest.resolve()
+        except (OSError, RuntimeError) as exc:
+            incomplete.append(
+                f"Cannot resolve local manifest {uses!r} ({type(exc).__name__})"
+            )
+            return
         if manifest in active:
             incomplete.append(f"Cycle in local references at {uses!r}")
             return
         if manifest in visited:
             return
+        if len(visited) + len(active) >= MAX_NESTED_FILES:
+            incomplete.append(
+                f"Nested file inspection limit ({MAX_NESTED_FILES}) exceeded at {uses!r}"
+            )
+            return
+        visited.add(manifest)
         if manifest != repo_root and repo_root not in manifest.parents:
             incomplete.append(f"Local reference escapes repository root: {uses!r}")
             return
         try:
+            if manifest.stat().st_size > MAX_LOCAL_FILE_BYTES:
+                incomplete.append(
+                    f"Local reference {uses!r} exceeds "
+                    f"{MAX_LOCAL_FILE_BYTES}-byte size limit"
+                )
+                return
+        except OSError as exc:
+            incomplete.append(
+                f"Cannot access local reference {uses!r} ({type(exc).__name__})"
+            )
+            return
+        try:
             with manifest.open(encoding="utf-8") as source:
                 content = yaml.safe_load(source)
-        except (OSError, yaml.YAMLError) as exc:
-            incomplete.append(f"Cannot parse local reference {uses!r}: {exc}")
+        except (OSError, RecursionError, UnicodeError, yaml.YAMLError) as exc:
+            incomplete.append(
+                f"Cannot safely parse local reference {uses!r} ({type(exc).__name__})"
+            )
             return
         if not isinstance(content, dict):
             incomplete.append(f"Local reference {uses!r} is not a YAML object")
@@ -304,8 +397,14 @@ class GitHubActionsParser:
                     if not isinstance(steps, list):
                         incomplete.append(f"Composite action {uses!r} has invalid runs.steps")
                     else:
+                        if len(steps) > MAX_STEPS_PER_JOB:
+                            incomplete.append(
+                                f"Composite action {uses!r} exceeds "
+                                f"{MAX_STEPS_PER_JOB}-step inspection limit"
+                            )
                         self._scan_steps(
-                            steps, manifest, repo_root, references, incomplete,
+                            steps[:MAX_STEPS_PER_JOB],
+                            manifest, repo_root, references, incomplete,
                             active, visited, depth, include_external=True,
                         )
                 elif runs.get("using") not in {
@@ -316,9 +415,10 @@ class GitHubActionsParser:
                     )
         finally:
             active.remove(manifest)
-            visited.add(manifest)
 
-    def _parse_job(self, job_name: str, job_config: Dict) -> Dict:
+    def _parse_job(
+        self, job_name: str, job_config: Dict, incomplete: List[str]
+    ) -> Dict:
         job = {
             "name": job_name,
             "uses": job_config.get('uses', ''),
@@ -335,7 +435,11 @@ class GitHubActionsParser:
             job['has_timeout'] = True
 
         env = job_config.get('env', {})
+        if not isinstance(env, dict):
+            incomplete.append(f"Workflow job {job_name!r} has invalid env mapping")
+            env = {}
         for key, value in env.items():
+            key = str(key)
             job['env_vars'].append({
                 "name": key,
                 "pinned": str(value) if not str(value).startswith('${{') else None,
@@ -343,7 +447,21 @@ class GitHubActionsParser:
             })
 
         steps = job_config.get('steps', [])
+        if not isinstance(steps, list):
+            incomplete.append(f"Workflow job {job_name!r} has invalid steps")
+            steps = []
+        elif len(steps) > MAX_STEPS_PER_JOB:
+            incomplete.append(
+                f"Workflow job {job_name!r} exceeds "
+                f"{MAX_STEPS_PER_JOB}-step inspection limit"
+            )
+            steps = steps[:MAX_STEPS_PER_JOB]
         for i, step in enumerate(steps):
+            if not isinstance(step, dict):
+                incomplete.append(
+                    f"Workflow job {job_name!r} has invalid step at index {i}"
+                )
+                continue
             parsed_step = self._parse_step(step, i)
             job['steps'].append(parsed_step)
             job['env_vars'].extend(parsed_step.get('env_vars', []))
