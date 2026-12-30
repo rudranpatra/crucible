@@ -6,7 +6,7 @@ Produces attack-ready workflow representations.
 
 import yaml
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 
 class GitHubActionsParser:
@@ -16,16 +16,30 @@ class GitHubActionsParser:
     """
 
     def parse_file(self, workflow_path: str) -> Dict:
-        path = Path(workflow_path)
+        path = Path(workflow_path).resolve()
         if not path.exists():
             raise FileNotFoundError(f"Workflow file not found: {workflow_path}")
 
         with open(path) as f:
             raw = yaml.safe_load(f)
 
-        return self.parse(raw, source_file=str(path))
+        return self.parse(raw, source_file=str(path), repo_root=self._repo_root(path))
 
-    def parse(self, raw: Dict, source_file: str = "unknown") -> Dict:
+    @staticmethod
+    def _repo_root(workflow_path: Path) -> Path:
+        for parent in workflow_path.parents:
+            if (parent / ".git").exists():
+                return parent.resolve()
+        for parent in workflow_path.parents:
+            if parent.name == "workflows" and parent.parent.name == ".github":
+                return parent.parent.parent.resolve()
+        return workflow_path.parent.resolve()
+
+    def parse(
+        self, raw: Dict, source_file: str = "unknown", repo_root: Optional[Path] = None
+    ) -> Dict:
+        if not isinstance(raw, dict):
+            raw = {}
         target = {
             "name": raw.get('name', source_file),
             "source_file": source_file,
@@ -39,7 +53,9 @@ class GitHubActionsParser:
             "has_retry_logic": False,
             "has_timeout": False,
             "critical_order_steps": [],
-            "downstream_steps": []
+            "downstream_steps": [],
+            "nested_action_references": [],
+            "analysis_incomplete": [],
         }
 
         jobs = raw.get('jobs', {})
@@ -66,11 +82,246 @@ class GitHubActionsParser:
         target['critical_order_steps'] = self._identify_critical_order(target['steps'])
         target['downstream_steps'] = self._identify_downstream(target['steps'])
 
+        if repo_root is not None:
+            source_path = Path(source_file).resolve()
+            active = {source_path}
+            visited: Set[Path] = set()
+            self._scan_workflow(
+                raw,
+                source_path,
+                repo_root.resolve(),
+                target["nested_action_references"],
+                target["analysis_incomplete"],
+                active,
+                visited,
+                0,
+                include_external=False,
+            )
+        else:
+            self._mark_unresolved_local_refs(raw, target["analysis_incomplete"])
+        target["nested_action_references"] = self._dedupe_references(
+            target["nested_action_references"]
+        )
+        target["analysis_incomplete"] = list(dict.fromkeys(target["analysis_incomplete"]))
         return target
+
+    @staticmethod
+    def _is_local_reference(uses: Any) -> bool:
+        return isinstance(uses, str) and uses.strip().startswith("./")
+
+    @staticmethod
+    def _is_remote_reusable_workflow(uses: str) -> bool:
+        return (
+            isinstance(uses, str)
+            and not uses.strip().startswith("./")
+            and "/.github/workflows/" in uses
+        )
+
+    def _mark_unresolved_local_refs(self, workflow: Dict, incomplete: List[str]) -> None:
+        jobs = workflow.get("jobs", {})
+        if not isinstance(jobs, dict):
+            return
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            refs = [job.get("uses")]
+            steps = job.get("steps", [])
+            if isinstance(steps, list):
+                refs.extend(
+                    step.get("uses") for step in steps if isinstance(step, dict)
+                )
+            for ref in refs:
+                if self._is_local_reference(ref):
+                    incomplete.append(
+                        f"Cannot inspect local reference {ref!r} in job {job_name!r} "
+                        "without a workflow file path"
+                    )
+
+    @staticmethod
+    def _dedupe_references(references: List[Dict]) -> List[Dict]:
+        unique = []
+        seen = set()
+        for reference in references:
+            key = (reference.get("uses"), reference.get("source_file"), reference.get("step"))
+            if key not in seen:
+                seen.add(key)
+                unique.append(reference)
+        return unique
+
+    def _scan_workflow(
+        self,
+        workflow: Dict,
+        source_path: Path,
+        repo_root: Path,
+        references: List[Dict],
+        incomplete: List[str],
+        active: Set[Path],
+        visited: Set[Path],
+        depth: int,
+        include_external: bool,
+    ) -> None:
+        jobs = workflow.get("jobs")
+        if not isinstance(jobs, dict) or not jobs:
+            incomplete.append(f"Workflow {source_path.name!r} has no inspectable jobs mapping")
+            return
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                incomplete.append(f"Workflow job {job_name!r} is not an object")
+                continue
+            job_uses = job.get("uses")
+            if isinstance(job_uses, str) and job_uses:
+                if self._is_local_reference(job_uses):
+                    self._inspect_local(
+                        job_uses, "workflow", source_path, repo_root, references,
+                        incomplete, active, visited, depth + 1,
+                    )
+                elif self._is_remote_reusable_workflow(job_uses):
+                    incomplete.append(
+                        f"Cannot inspect remote reusable workflow content: {job_uses!r}"
+                    )
+                    if include_external:
+                        references.append({
+                            "uses": job_uses,
+                            "source_file": str(source_path),
+                            "step": f"{job_name} (reusable workflow)",
+                        })
+            elif "uses" in job and job_uses is not None:
+                incomplete.append(f"Workflow job {job_name!r} has an invalid uses reference")
+            steps = job.get("steps", [])
+            if not isinstance(steps, list):
+                incomplete.append(f"Workflow job {job_name!r} has invalid steps")
+                continue
+            self._scan_steps(
+                steps, source_path, repo_root, references, incomplete,
+                active, visited, depth, include_external,
+            )
+
+    def _scan_steps(
+        self,
+        steps: List[Dict],
+        source_path: Path,
+        repo_root: Path,
+        references: List[Dict],
+        incomplete: List[str],
+        active: Set[Path],
+        visited: Set[Path],
+        depth: int,
+        include_external: bool,
+    ) -> None:
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                incomplete.append(f"Invalid step at index {index} in {source_path.name!r}")
+                continue
+            uses = step.get("uses")
+            if "uses" not in step:
+                continue
+            if not isinstance(uses, str) or not uses.strip():
+                incomplete.append(
+                    f"Invalid uses reference at step {index} in {source_path.name!r}"
+                )
+                continue
+            step_name = step.get("name", f"step_{index}")
+            if self._is_local_reference(uses):
+                self._inspect_local(
+                    uses, "action", source_path, repo_root, references,
+                    incomplete, active, visited, depth + 1,
+                )
+            elif include_external:
+                references.append({
+                    "uses": uses,
+                    "source_file": str(source_path),
+                    "step": str(step_name),
+                })
+
+    def _inspect_local(
+        self,
+        uses: str,
+        kind: str,
+        source_path: Path,
+        repo_root: Path,
+        references: List[Dict],
+        incomplete: List[str],
+        active: Set[Path],
+        visited: Set[Path],
+        depth: int,
+    ) -> None:
+        if depth > 20:
+            incomplete.append(f"Nested reference depth limit exceeded at {uses!r}")
+            return
+        relative = uses.strip()[2:]
+        candidate = (repo_root / relative).resolve()
+        if candidate != repo_root and repo_root not in candidate.parents:
+            incomplete.append(f"Local reference escapes repository root: {uses!r}")
+            return
+        if kind == "workflow":
+            manifest = candidate
+        elif candidate.is_dir():
+            manifests = [candidate / name for name in ("action.yml", "action.yaml")]
+            existing = [item for item in manifests if item.is_file()]
+            if len(existing) != 1:
+                incomplete.append(
+                    f"Expected exactly one action.yml/action.yaml for {uses!r}"
+                )
+                return
+            manifest = existing[0]
+        else:
+            manifest = candidate
+        if not manifest.is_file() or manifest.suffix.lower() not in (".yml", ".yaml"):
+            incomplete.append(f"Local {kind} reference is not an inspectable YAML file: {uses!r}")
+            return
+        manifest = manifest.resolve()
+        if manifest in active:
+            incomplete.append(f"Cycle in local references at {uses!r}")
+            return
+        if manifest in visited:
+            return
+        if manifest != repo_root and repo_root not in manifest.parents:
+            incomplete.append(f"Local reference escapes repository root: {uses!r}")
+            return
+        try:
+            with manifest.open(encoding="utf-8") as source:
+                content = yaml.safe_load(source)
+        except (OSError, yaml.YAMLError) as exc:
+            incomplete.append(f"Cannot parse local reference {uses!r}: {exc}")
+            return
+        if not isinstance(content, dict):
+            incomplete.append(f"Local reference {uses!r} is not a YAML object")
+            return
+
+        active.add(manifest)
+        try:
+            if kind == "workflow":
+                self._scan_workflow(
+                    content, manifest, repo_root, references, incomplete,
+                    active, visited, depth, include_external=True,
+                )
+            else:
+                runs = content.get("runs")
+                if not isinstance(runs, dict):
+                    incomplete.append(f"Action manifest {uses!r} has no runs mapping")
+                elif runs.get("using") == "composite":
+                    steps = runs.get("steps")
+                    if not isinstance(steps, list):
+                        incomplete.append(f"Composite action {uses!r} has invalid runs.steps")
+                    else:
+                        self._scan_steps(
+                            steps, manifest, repo_root, references, incomplete,
+                            active, visited, depth, include_external=True,
+                        )
+                elif runs.get("using") not in {
+                    "docker", "node12", "node16", "node20", "node24"
+                }:
+                    incomplete.append(
+                        f"Action manifest {uses!r} has unsupported runs.using"
+                    )
+        finally:
+            active.remove(manifest)
+            visited.add(manifest)
 
     def _parse_job(self, job_name: str, job_config: Dict) -> Dict:
         job = {
             "name": job_name,
+            "uses": job_config.get('uses', ''),
             "runs_on": job_config.get('runs-on', 'ubuntu-latest'),
             "steps": [],
             "env_vars": [],

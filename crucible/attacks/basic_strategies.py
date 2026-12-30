@@ -7,7 +7,7 @@ GitHub Actions steps that reference a third-party action by a mutable tag
 or branch instead of a pinned commit SHA.
 """
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from crucible.agents.base_agent import AttackResult, BaseLocalAgent
 
@@ -53,22 +53,53 @@ class BasicSupplyChainAgent(BaseLocalAgent):
 
         findings: List[AttackResult] = []
         for job in target.get("jobs", []):
+            job_uses = job.get("uses", "")
+            if job_uses:
+                finding = self._unpinned_finding(job_uses, job.get("name", "job"))
+                if finding:
+                    findings.append(finding)
             for step in job.get("steps", []):
                 uses = step.get("uses", "")
-                if not uses or uses.startswith("./"):
-                    continue
-                action, _, ref = uses.partition("@")
-                if not ref or not _FULL_SHA_RE.match(ref):
-                    findings.append(AttackResult(
-                        success=True,
-                        failure_triggered=True,
-                        failure_description=(
-                            f"{action} is referenced by '{ref or '(no ref)'}', not a pinned "
-                            "commit SHA — a compromised or retagged upstream action runs "
-                            "in your pipeline unnoticed."
-                        ),
-                        affected_steps=[step.get("name", "")],
-                        attack_type=self.attack_type,
-                        mutation_applied={"uses": uses},
-                    ))
+                finding = self._unpinned_finding(uses, step.get("name", ""))
+                if finding:
+                    findings.append(finding)
+        for reference in target.get("nested_action_references", []):
+            if not isinstance(reference, dict):
+                continue
+            finding = self._unpinned_finding(
+                reference.get("uses", ""),
+                reference.get("step", reference.get("source_file", "nested action")),
+            )
+            if finding:
+                findings.append(finding)
+        incomplete = target.get("analysis_incomplete", [])
+        if incomplete:
+            findings.append(AttackResult(
+                success=False,
+                failure_triggered=False,
+                failure_description=(
+                    "GitHub Actions analysis incomplete: " + "; ".join(map(str, incomplete))
+                ),
+                attack_type=self.attack_type,
+                unsupported=True,
+            ))
         return findings
+
+    def _unpinned_finding(self, uses: Any, step_name: str) -> Optional[AttackResult]:
+        if not isinstance(uses, str) or not uses or uses.startswith("./"):
+            return None
+        action, _, ref = uses.partition("@")
+        if ref and _FULL_SHA_RE.match(ref):
+            return None
+        return AttackResult(
+            success=True,
+            failure_triggered=True,
+            failure_description=(
+                f"{action} is referenced by '{ref or '(no ref)'}', not a pinned "
+                "commit SHA — a compromised or retagged upstream action runs "
+                "in your pipeline unnoticed."
+            ),
+            affected_steps=[step_name],
+            attack_type=self.attack_type,
+            mutation_applied={"uses": uses},
+        )

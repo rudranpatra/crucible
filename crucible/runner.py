@@ -140,7 +140,10 @@ class CrucibleRunner:
         # so it must never collapse into a passing score/grade.
         unsupported_findings = [f for f in findings if getattr(f, "unsupported", False)]
         real_findings = [f for f in findings if not getattr(f, "unsupported", False)]
-        format_supported = not (unsupported_findings and not real_findings)
+        analysis_incomplete = target.get("analysis_incomplete", [])
+        format_supported = not analysis_incomplete and not (
+            unsupported_findings and not real_findings
+        )
 
         if format_supported:
             score = self.scorer.score(real_findings)
@@ -152,7 +155,13 @@ class CrucibleRunner:
 
         failure_points = [f.failure_description for f in real_findings if f.failure_triggered and f.failure_description]
         blast_radius = list({step for f in real_findings if f.failure_triggered for step in f.affected_steps})
-        unsupported_reasons = [f.failure_description for f in unsupported_findings if f.failure_description]
+        unsupported_reasons = list(dict.fromkeys(
+            [
+                f.failure_description
+                for f in unsupported_findings
+                if f.failure_description
+            ] + list(map(str, analysis_incomplete))
+        ))
 
         result = {
             "trace_id": trace.trace_id,

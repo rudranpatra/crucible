@@ -1,6 +1,6 @@
 # Crucible
 
-> Local mode: offline static audit for mutable third-party GitHub Actions references.
+> Local mode: offline static audit for mutable third-party GitHub Actions references, including inspectable local composite actions and reusable workflows.
 
 [![PyPI](https://img.shields.io/pypi/v/crucible-gym)](https://pypi.org/project/crucible-gym/)
 [![Tests](https://img.shields.io/badge/tests-103%20passing-brightgreen)](tests/)
@@ -18,7 +18,7 @@
 
 > **Current product boundary:** the customer-facing 0.5.4 package provides the local static check. Crucible Cloud is a separate private, self-hosted pilot with no public hosted endpoint. Its optional run and validation APIs and six-agent engine are not a generally available or customer-validated service; do not treat this README's Cloud descriptions as a hosted product claim. The recommended pilot runs Crucible locally and uploads only a reviewed result summary.
 
-The published local mode checks workflow configuration for mutable Action references. It does not execute customer workflow commands, contact the network, or test behavior under adversarial conditions.
+The local mode checks workflow configuration for mutable Action references in the workflow and in inspectable local composite actions/reusable workflows. It does not fetch external action or workflow source, execute customer workflow commands, contact the network, or test behavior under adversarial conditions. If a referenced local file or remote reusable-workflow body cannot be inspected, the run is marked unsupported rather than clean; the remote reference itself is still checked for pinning.
 
 ```bash
 pip install crucible-gym
@@ -114,9 +114,11 @@ Engineers see the impact of their changes before merge.
 ## Six adversarial agents
 
 **Local mode ships one of these.** `BasicSupplyChainAgent` — static check
-only, flags a GitHub Actions step referencing a third-party action by tag/
-branch instead of a pinned commit SHA. No subprocess execution, no network
-calls, no dependency resolution.
+only, flags a GitHub Actions step or job referencing a third-party action or
+reusable workflow by tag/branch instead of a pinned commit SHA. It also scans
+inspectable local composite actions and reusable workflows recursively.
+Uninspectable local references fail closed as unsupported. No subprocess
+execution, network calls, or dependency resolution.
 
 **The other five, and the full-fidelity supply-chain check below, run only
 through `--engine cloud`** (self-hosted `crucible-cloud`, not yet publicly
